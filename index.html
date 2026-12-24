@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<!-- 外部との通信をすべて禁止する。結果はこの画面に表示するだけで、どこにも送らない -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>tsumiki-27</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 1rem/1.7 system-ui, sans-serif; max-width: 38rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+  h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+  h2 { font-size: 1.05rem; margin: 0 0 .25rem; }
+  section { border: 1px solid #8886; border-radius: .75rem; padding: 1rem; margin-top: 1rem; }
+  p { margin: .25rem 0 .75rem; }
+  button { font: inherit; font-weight: 600; min-height: 3rem; width: 100%; border: 0; border-radius: .5rem; background: #1a56c4; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+  button:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+  dl { margin: 0; }
+  dt { font-size: .875rem; margin-top: .75rem; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .code { font: 700 1.5rem/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  .small { font-size: .875rem; }
+</style>
+</head>
+<body>
+<h1>パスキーの確認</h1>
+<p>別の端末でも、同じパスキーから同じ値が出るかを確かめます。結果はこの画面に出るだけで、どこにも送りません。</p>
+
+<section>
+  <h2>1. 最初の端末で作る</h2>
+  <p>テスト用のパスキーを作ります。保存先を選べる場合は、試したいサービスを選んでください。</p>
+  <button id="create" type="button">パスキーを作る</button>
+</section>
+
+<section>
+  <h2>2. それぞれの端末で確認する</h2>
+  <p>作った端末と、別の端末の両方で押し、文字列を見比べます。QRコードは使わず、その端末に同期されたパスキーを選んでください。</p>
+  <button id="check" type="button">確認する</button>
+</section>
+
+<section aria-live="polite" id="result">
+  <h2>結果</h2>
+  <p id="message">まだ実行していません。</p>
+  <dl id="details"></dl>
+</section>
+
+<script>
+'use strict';
+// 全端末で同じ入力を使う。これが違うと、同じパスキーでも値が変わる
+const INPUT = new TextEncoder().encode('passkey-check-v1');
+const $ = id => document.getElementById(id);
+const random = n => crypto.getRandomValues(new Uint8Array(n));
+
+// 値そのものは表示せず、照合用の短い文字列に変える
+async function fingerprint(buffer) {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer));
+  const hex = [...hash.slice(0, 8)].map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  return hex.match(/.{4}/g).join(' ');
+}
+
+function show(message, rows = []) {
+  $('message').textContent = message;
+  $('details').replaceChildren(...rows.flatMap(([label, value, isCode]) => {
+    const dt = document.createElement('dt');
+    const dd = document.createElement('dd');
+    dt.textContent = label;
+    dd.textContent = value;
+    if (isCode) dd.className = 'code';
+    return [dt, dd];
+  }));
+}
+
+function explain(error) {
+  if (error.name === 'NotAllowedError') return '中止されたか、使えるパスキーが見つかりませんでした。同期に時間がかかることもあります。';
+  if (error.name === 'SecurityError') return 'このURLではパスキーを使えません。HTTPSのURLで開いてください。';
+  return `エラー: ${error.name}: ${error.message}`;
+}
+
+async function run(action) {
+  const buttons = [$('create'), $('check')];
+  buttons.forEach(b => { b.disabled = true; });
+  try {
+    if (!window.PublicKeyCredential) throw new Error('このブラウザーはパスキーに対応していないか、HTTPSで開かれていません。');
+    await action();
+  } catch (error) {
+    show(explain(error));
+  } finally {
+    buttons.forEach(b => { b.disabled = false; });
+  }
+}
+
+async function create() {
+  const name = `テスト ${new Date().toLocaleString('ja-JP')}`;
+  const credential = await navigator.credentials.create({ publicKey: {
+    challenge: random(32),
+    rp: { name: 'tsumiki-27' },
+    user: { id: random(16), name, displayName: name },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+    extensions: { prf: { eval: { first: INPUT } } },
+  } });
+  const enabled = credential.getClientExtensionResults().prf?.enabled === true;
+  show(enabled
+    ? 'パスキーを作りました。続けて「確認する」を押してください。'
+    : 'パスキーは作れましたが、この保存先は PRF に対応していないようです。念のため「確認する」も試してください。', [
+    ['パスキーの名前', name],
+    ['パスキーの番号', await fingerprint(credential.rawId), true],
+    ['PRF', enabled ? '対応' : '対応を確認できない'],
+  ]);
+}
+
+async function check() {
+  const credential = await navigator.credentials.get({ publicKey: {
+    challenge: random(32),
+    userVerification: 'required',
+    extensions: { prf: { eval: { first: INPUT } } },
+  } });
+  const value = credential.getClientExtensionResults().prf?.results?.first;
+  const flags = new Uint8Array(credential.response.authenticatorData)[32];
+  const viaOther = credential.authenticatorAttachment === 'cross-platform';
+  show(!value ? 'PRF の値を取得できませんでした。この組み合わせでは使えません。'
+    : viaOther ? '値は出ましたが、別の端末か外付けキーを使ったようです。同期の確認にはなりません。'
+    : '値が出ました。別の端末の結果と見比べてください。', [
+    ['パスキーの番号（同じでなければ、別のパスキーです）', await fingerprint(credential.rawId), true],
+    ['PRF の照合値（同じなら成功）', value ? await fingerprint(value) : 'なし', true],
+    ['本人確認', flags & 0x04 ? '済み' : 'なし'],
+    ['同期', flags & 0x10 ? '同期済み' : flags & 0x08 ? '同期できるが、まだ同期されていない' : '同期しないパスキー'],
+    ['使ったもの', viaOther ? '別の端末、または外付けキー' : credential.authenticatorAttachment === 'platform' ? 'この端末' : '不明'],
+    ['日時', new Date().toLocaleString('ja-JP')],
+    ['ブラウザーの情報（OSの版は正確でない場合があります）', navigator.userAgent],
+  ]);
+}
+
+$('create').addEventListener('click', () => run(create));
+$('check').addEventListener('click', () => run(check));
+</script>
+</body>
+</html>
